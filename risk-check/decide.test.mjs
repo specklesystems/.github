@@ -12,7 +12,7 @@ import {
   pr,
   run
 } from './builders.mjs'
-import { floorRule, globToRegExp, parseConfig } from './decide.mjs'
+import { floorRule, globMatcher, parseConfig } from './decide.mjs'
 
 const repoConfig = parseConfig(
   readFileSync(new URL('./testdata/risk-floors.yml', import.meta.url), 'utf8')
@@ -297,11 +297,13 @@ describe('the floors file format', () => {
     ['packages/*/auth/**', 'packages/server/auth/x.ts', true],
     ['packages/*/auth/**', 'packages/a/b/auth/x.ts', false],
     ['src/?.ts', 'src/😀.ts', true],
+    ['src/??.ts', 'src/😀.ts', true],
+    ['src/???.ts', 'src/😀.ts', false],
     ['.betterleaks.toml', 'x.betterleaks.toml', false]
   ]
   for (const [glob, path, expected] of globCases) {
     it(`${expected ? 'matches' : 'does not match'} ${path} with ${glob}`, () => {
-      assert.equal(globToRegExp(glob).test(path), expected)
+      assert.equal(globMatcher(glob)(path), expected)
     })
   }
 
@@ -313,7 +315,7 @@ describe('the floors file format', () => {
       'db\u2028x/migrations/1.sql',
       'db/migrations/\u2029/1.sql'
     ]) {
-      assert.equal(globToRegExp('**/migrations/**').test(path), true, JSON.stringify(path))
+      assert.equal(globMatcher('**/migrations/**')(path), true, JSON.stringify(path))
     }
   })
 })

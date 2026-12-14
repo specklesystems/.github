@@ -47,11 +47,11 @@ export const parseConfig = (text) => {
         `${CONFIG_SECTIONS.map((key) => `"${key}:"`).join(', ')} or "  - <value>"`
     )
   }
-  for (const glob of [...config.yellow, ...config.red]) globToRegExp(glob)
+  for (const glob of [...config.yellow, ...config.red]) globMatcher(glob)
   return config
 }
 
-export const globToRegExp = (glob) => {
+export const globMatcher = (glob) => {
   let source = ''
   for (let i = 0; i < glob.length; i++) {
     const char = glob[i]
@@ -69,13 +69,14 @@ export const globToRegExp = (glob) => {
       source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&')
     }
   }
-  // A path can hold a line break, which `.` matches only with the `s` flag, and a
-  // character beyond U+FFFF, which `?` takes as one character only with the `u` flag.
-  return new RegExp(`^${source}$`, 'su')
+  // A path can hold a line break, which `.` matches only with the `s` flag. A `?`
+  // takes a character beyond U+FFFF as one with the `u` flag and as two without
+  // it. A floor only raises a color, so a path that either reading matches gets it.
+  const readings = [new RegExp(`^${source}$`, 'su'), new RegExp(`^${source}$`, 's')]
+  return (path) => readings.some((reading) => reading.test(path))
 }
 
-const matchesAny = ({ path, globs }) =>
-  globs.some((glob) => globToRegExp(glob).test(path))
+const matchesAny = ({ path, globs }) => globs.some((glob) => globMatcher(glob)(path))
 
 // Every change under .github/ is red, whatever the floors file says: these files
 // define the checks themselves, the floors file included.
