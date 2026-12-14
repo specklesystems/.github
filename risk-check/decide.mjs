@@ -69,8 +69,9 @@ export const globToRegExp = (glob) => {
       source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&')
     }
   }
-  // A path can hold a line break, which `.` matches only with the `s` flag.
-  return new RegExp(`^${source}$`, 's')
+  // A path can hold a line break, which `.` matches only with the `s` flag, and a
+  // character beyond U+FFFF, which `?` takes as one character only with the `u` flag.
+  return new RegExp(`^${source}$`, 'su')
 }
 
 const matchesAny = ({ path, globs }) =>

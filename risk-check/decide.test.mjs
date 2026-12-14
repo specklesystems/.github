@@ -296,6 +296,7 @@ describe('the floors file format', () => {
     ['**/migrations/**', 'a/b/migrations/c/1.ts', true],
     ['packages/*/auth/**', 'packages/server/auth/x.ts', true],
     ['packages/*/auth/**', 'packages/a/b/auth/x.ts', false],
+    ['src/?.ts', 'src/😀.ts', true],
     ['.betterleaks.toml', 'x.betterleaks.toml', false]
   ]
   for (const [glob, path, expected] of globCases) {
