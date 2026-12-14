@@ -196,10 +196,9 @@ const decideFromReviews = ({ pr, files, reviews, writers, config, picks }) => {
 
   const sha = pr.headSha.slice(0, 7)
   // The approver writes no finding for a minimum color (speckle-atlas#259), so the
-  // floor comment is the thread that someone answers for each floor path, also one
-  // that the approver's color meets. A PR that the check colors green itself gets
-  // none: it moves changes that got theirs on their own PRs, or only bumps
-  // dependencies.
+  // floor summary lists every floor path, also one that the approver's color meets.
+  // A PR that the check colors green itself lists none: it moves changes that got
+  // theirs on their own PRs, or only bumps dependencies.
   const floors = floorsOf({ files, config })
   const approverColor = latestApproverColor({ pr, reviews, isEngineer })
   if (!approverColor && !pr.fromFork) {
