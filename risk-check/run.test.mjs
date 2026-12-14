@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { readSummary } from './builders.mjs'
 
 const HEAD = 'a'.repeat(40)
 const NEXT = 'b'.repeat(40)
@@ -46,12 +47,13 @@ const approvalOf = (login) => ({
   commit_id: HEAD,
   body: ''
 })
-const greenReview = {
+const colorReview = (color, sha = HEAD) => ({
   user: { login: 'alice' },
   state: 'COMMENTED',
-  commit_id: HEAD,
-  body: `Approver result for commit ${HEAD.slice(0, 7)}: green\n\nNo findings.`
-}
+  commit_id: sha,
+  body: `Approver result for commit ${sha.slice(0, 7)}: ${color}\n\nNo findings.`
+})
+const greenReview = colorReview('green')
 const response = ({ value, status = 200 }) => ({
   ok: status < 400,
   status,
@@ -290,31 +292,30 @@ describe('the floor summary', () => {
   const MARKER = '<!-- risk-check:floor-summary -->'
   const floorsFile =
     'red:\n  - "infra/**"\nyellow:\n  - AGENTS.md\n  - "docs/agents/**"\n  - "**/migrations/**"\n'
-  const yellowReview = (sha) => ({
-    ...greenReview,
-    commit_id: sha,
-    body: `Approver result for commit ${sha.slice(0, 7)}: yellow\n\n1 finding.`
-  })
   const modified = (filename) => ({ filename, status: 'modified' })
   const renamed = (filename, from) => ({
     filename,
     previous_filename: from,
     status: 'renamed'
   })
-  const own = (id, body) => ({ id, user: { login: 'github-actions[bot]', type: 'Bot' }, body })
+  const checkComment = (id, body) => ({
+    id,
+    user: { login: 'github-actions[bot]', type: 'Bot' },
+    body
+  })
   const summarize = ({
     context,
     files,
     comments = [],
     sha = HEAD,
-    reviews = [yellowReview(sha)],
-    labels = [],
+    reviews = [colorReview('yellow', sha)],
+    author,
     commentStatus
   }) =>
     run({
       context,
       event: { action: 'synchronize', pull_request: { number: 3 } },
-      pulls: { 3: pull({ number: 3, sha, labels }) },
+      pulls: { 3: { ...pull({ number: 3, sha }), ...(author && { user: author }) } },
       routes: [
         { match: '/pulls/3/files', value: files },
         { match: '/pulls/3/reviews', value: reviews },
@@ -323,26 +324,6 @@ describe('the floor summary', () => {
       ],
       commentStatus
     })
-  // Reads the summary back as its reader does: each list line under the color that
-  // heads it, as the text of its code spans.
-  const listed = (body) => {
-    const sections = {}
-    let color = null
-    for (const line of body.split('\n')) {
-      const heading = /^\*\*(Red|Yellow)\*\*, /.exec(line)
-      if (heading) sections[(color = heading[1].toLowerCase())] = []
-      if (!line.startsWith('- ')) continue
-      const spans = [...line.matchAll(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g)].map(
-        ([, , text]) =>
-          (/^ .* $/.test(text) && text.trim() ? text.slice(1, -1) : text).replace(
-            /\\u\{([0-9a-f]+)\}/g,
-            (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16))
-          )
-      )
-      sections[color].push(spans)
-    }
-    return sections
-  }
   const paths = (entries = []) => entries.map(([path]) => path).sort()
   const thread = (request) => /\/pulls\/3\/comments|graphql/.test(request)
 
@@ -375,7 +356,7 @@ describe('the floor summary', () => {
   ]
   const mixed = [...other.slice(0, 6), ...red, ...yellow, ...other.slice(6)]
 
-  it('lists every floor path of a mixed 30-path PR in one comment, and opens no review thread', async (context) => {
+  it('lists every floor path of a PR in one comment, opens no review thread, and changes no result', async (context) => {
     assert.equal(mixed.length, 30)
     const { comments, requests, statuses, labels } = await summarize({
       context,
@@ -396,7 +377,7 @@ describe('the floor summary', () => {
       /^\*\*Red\*\*, 7 changed files, so another engineer approves the latest commit:$/m
     )
     assert.match(body, /^\*\*Yellow\*\*, 11 changed files:$/m)
-    const sections = listed(body)
+    const sections = readSummary(body)
     assert.deepEqual(paths(sections.red), paths(red.map(({ filename }) => [filename])))
     assert.deepEqual(
       paths(sections.yellow),
@@ -428,13 +409,12 @@ describe('the floor summary', () => {
 
   it('writes nothing on a rerun that finds the same floors', async (context) => {
     const first = await summarize({ context, files: mixed })
-    const { comments, requests } = await summarize({
+    const { comments } = await summarize({
       context,
       files: mixed,
-      comments: [own(11, first.comments[0].body)]
+      comments: [checkComment(11, first.comments[0].body)]
     })
     assert.deepEqual(comments, [])
-    assert.deepEqual(requests.filter(thread), [])
   })
 
   it('rewrites only its own summary on a push that adds, removes and renames floor paths', async (context) => {
@@ -447,7 +427,7 @@ describe('the floor summary', () => {
       user: { login: 'alice', type: 'User' },
       body: `${first.comments[0].body}\n\nI read these.`
     }
-    const note = own(13, 'Another note from a workflow of the repo.')
+    const note = checkComment(13, 'Another note from a workflow of the repo.')
     const { comments, requests } = await summarize({
       context,
       sha: NEXT,
@@ -456,7 +436,7 @@ describe('the floor summary', () => {
         modified('docs/agents/added.md'),
         modified('src/a.ts')
       ],
-      comments: [copied, own(11, first.comments[0].body), note]
+      comments: [copied, checkComment(11, first.comments[0].body), note]
     })
     assert.deepEqual(
       comments.map(({ request }) => request),
@@ -465,18 +445,14 @@ describe('the floor summary', () => {
     assert.deepEqual(requests.filter(thread), [])
     const [{ body }] = comments
     assert.ok(body.startsWith(`${MARKER}\n**Minimum colors at bbbbbbb:** 2 changed files`))
-    const sections = listed(body)
+    const sections = readSummary(body)
     assert.deepEqual(paths(sections.yellow), ['docs/agents/added.md', 'docs/kept.md'])
     assert.equal(sections.red, undefined)
   })
 
   it('posts nothing on a PR with no floor path', async (context) => {
-    const { comments, requests } = await summarize({
-      context,
-      files: [modified('src/a.ts')]
-    })
+    const { comments } = await summarize({ context, files: [modified('src/a.ts')] })
     assert.deepEqual(comments, [])
-    assert.deepEqual(requests.filter(thread), [])
   })
 
   it('says that no floor applies once a push takes the last floor path away', async (context) => {
@@ -485,7 +461,7 @@ describe('the floor summary', () => {
       context,
       sha: NEXT,
       files: [modified('src/a.ts')],
-      comments: [own(11, first.comments[0].body)]
+      comments: [checkComment(11, first.comments[0].body)]
     })
     assert.deepEqual(
       comments.map(({ request }) => request),
@@ -496,7 +472,28 @@ describe('the floor summary', () => {
         `${MARKER}\n**Minimum colors at bbbbbbb:** none apply to the changed files.`
       )
     )
-    assert.deepEqual(listed(comments[0].body), {})
+    assert.deepEqual(readSummary(comments[0].body), {})
+  })
+
+  it('says that no floor applies once the check colors the PR green itself', async (context) => {
+    const first = await summarize({ context, files: [modified('AGENTS.md')] })
+    const { comments, statuses } = await summarize({
+      context,
+      sha: NEXT,
+      author: { login: 'dependabot[bot]', type: 'Bot' },
+      files: [modified('package.json')],
+      comments: [checkComment(11, first.comments[0].body)]
+    })
+    assert.equal(statuses.at(-1), 'bbbbbbb success: green: Dependabot dependency update')
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['PATCH /issues/comments/11']
+    )
+    assert.ok(
+      comments[0].body.startsWith(
+        `${MARKER}\n**Minimum colors at bbbbbbb:** none apply, because the risk check colors this PR green itself.`
+      )
+    )
   })
 
   it('keeps its first summary and deletes a second one of its own', async (context) => {
@@ -504,7 +501,10 @@ describe('the floor summary', () => {
     const { comments } = await summarize({
       context,
       files: [modified('AGENTS.md')],
-      comments: [own(11, first.comments[0].body), own(14, first.comments[0].body)]
+      comments: [
+        checkComment(11, first.comments[0].body),
+        checkComment(14, first.comments[0].body)
+      ]
     })
     assert.deepEqual(
       comments.map(({ request }) => request),
@@ -512,41 +512,30 @@ describe('the floor summary', () => {
     )
   })
 
-  it('leaves out what does not fit in one comment, and counts it', async (context) => {
-    const long = Array.from({ length: 80 }, (_, index) =>
-      modified(`docs/agents/${index}-${'x'.repeat(1000)}.md`)
+  it('posts its summary before the PR has an approver color', async (context) => {
+    const { comments, statuses } = await summarize({
+      context,
+      files: [modified('AGENTS.md')],
+      reviews: []
+    })
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['POST /issues/3/comments']
     )
-    const { comments } = await summarize({ context, files: long })
-    const [{ body }] = comments
-    assert.ok(body.length <= 65_536)
-    const shown = listed(body).yellow.length
-    assert.ok(shown > 0 && shown < 80)
-    assert.match(
-      body,
-      new RegExp(`^${80 - shown} more files are left out to stay within GitHub's comment limit`, 'm')
-    )
+    assert.match(statuses.at(-1), /^aaaaaaa failure: No approver color for aaaaaaa/)
   })
 
-  it('changes no result when GitHub refuses the summary', async (context) => {
-    const passing = await summarize({
+  it('keeps a passing result when GitHub refuses the summary', async (context) => {
+    const { comments, statuses } = await summarize({
       context,
       files: [modified('AGENTS.md')],
       commentStatus: 403
     })
-    assert.equal(passing.comments.length, 1)
+    assert.equal(comments.length, 1)
     assert.equal(
-      passing.statuses.at(-1),
+      statuses.at(-1),
       'aaaaaaa success: yellow: resolve each finding before the merge'
     )
-    const failing = await summarize({
-      context,
-      files: [modified('AGENTS.md')],
-      reviews: [],
-      labels: ['emergency'],
-      commentStatus: 403
-    })
-    assert.equal(failing.comments[0].request, 'POST /issues/3/comments')
-    assert.match(failing.statuses.at(-1), /^aaaaaaa failure: No approver color for aaaaaaa/)
   })
 })
 

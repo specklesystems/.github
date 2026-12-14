@@ -191,14 +191,15 @@ const decideFromReviews = ({ pr, files, reviews, writers, config, picks }) => {
     ...status
   })
 
+  // `floors` is null when no floor applies: the PR moves changes that got theirs on
+  // their own PRs, or only bumps dependencies.
   const own = ownColor({ pr, files, picks })
-  if (own) return result({ color: 'green', state: 'success', description: own })
+  if (own)
+    return result({ color: 'green', floors: null, state: 'success', description: own })
 
   const sha = pr.headSha.slice(0, 7)
-  // The approver writes no finding for a minimum color (speckle-atlas#259), so the
-  // floor summary lists every floor path, also one that the approver's color meets.
-  // A PR that the check colors green itself lists none: it moves changes that got
-  // theirs on their own PRs, or only bumps dependencies.
+  // The approver writes no finding for a minimum color (speckle-atlas#259), so
+  // `floors` holds every floor path, also one that the approver's color meets.
   const floors = floorsOf({ files, config })
   const approverColor = latestApproverColor({ pr, reviews, isEngineer })
   if (!approverColor && !pr.fromFork) {

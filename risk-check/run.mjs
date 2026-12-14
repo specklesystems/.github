@@ -109,17 +109,15 @@ const loadPicks = async ({ pull }) => {
 }
 
 // One PR comment, not a review thread per path, so the floors add no thread that
-// the merge waits for. The check edits only comments it wrote that start with its
-// marker: a person's comment, and a review thread of an older run, stay as they are.
-// A PR with no floor gets no comment; one whose floors went away gets its comment
-// updated. A second one, from a run that raced this one, goes away.
+// the merge waits for. Two runs that race can both post one; the next run deletes
+// the later one.
 const syncFloorSummary = async ({ number, headSha, floors }) => {
   const [summary, ...copies] = (
     await paginate({ path: `/issues/${number}/comments` })
   ).filter(
     ({ user, body }) => user?.login === CHECK_LOGIN && body?.startsWith(SUMMARY_MARKER)
   )
-  if (!summary && !floors.length) return
+  if (!summary && !floors?.length) return
   const body = floorSummary({ headSha, floors })
   if (!summary) {
     await api({ method: 'POST', path: `/issues/${number}/comments`, body: { body } })

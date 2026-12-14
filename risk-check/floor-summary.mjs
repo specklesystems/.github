@@ -3,8 +3,9 @@ import { COLORS } from './decide.mjs'
 export const SUMMARY_MARKER = '<!-- risk-check:floor-summary -->'
 
 // GitHub refuses a comment body over 65,536 characters, and a PR can change 3,000
-// files. The run log prints every floor, so the comment leaves the rest out.
-const MAX_LENGTH = 60_000
+// files. The cut leaves room for the headings and the closing lines, and the run
+// log prints every floor.
+const MAX_LIST_LENGTH = 60_000
 
 // A changed path is text from the PR author. Control and format characters show as
 // escapes, so a path cannot break its line or reorder what the reader sees (bidi),
@@ -33,21 +34,22 @@ const changedFiles = (count) => `${count} changed ${count === 1 ? 'file' : 'file
 
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
 
-const FOOTER =
-  'For information only: this comment needs no reply. The risk check keeps it ' +
-  'current, and the `risk-check` status says what the merge still needs.'
+const FOOTER = 'For information only: this comment needs no reply.'
 
-// One body per head commit and floor list, so a run that finds the same floors
-// writes nothing.
+// No time or run link in the body, and the paths in a fixed order: a rerun that
+// finds the same floors compares equal and writes nothing.
 export const floorSummary = ({ headSha, floors }) => {
   const title = `${SUMMARY_MARKER}\n**Minimum colors at ${headSha.slice(0, 7)}:**`
+  if (!floors) {
+    return `${title} none apply, because the risk check colors this PR green itself.\n\n${FOOTER}`
+  }
   if (!floors.length) return `${title} none apply to the changed files.\n\n${FOOTER}`
   const top = COLORS.findLast((color) => floors.some((floor) => floor.color === color))
   const verb = floors.length === 1 ? 'has' : 'have'
   const lines = [
     `${title} ${changedFiles(floors.length)} ${verb} a minimum color, so this PR is at least ${top}.`
   ]
-  let length = lines[0].length + FOOTER.length + 200
+  let length = 0
   let left = 0
   for (const color of [...COLORS].reverse()) {
     const group = floors.filter((floor) => floor.color === color).sort(byPath)
@@ -55,10 +57,9 @@ export const floorSummary = ({ headSha, floors }) => {
     const approval = color === 'red' ? ', so another engineer approves the latest commit' : ''
     const heading = `**${color[0].toUpperCase()}${color.slice(1)}**, ${changedFiles(group.length)}${approval}:`
     lines.push('', heading)
-    length += heading.length + 2
     for (const floor of group) {
       const line = entry(floor)
-      if (left || length + line.length + 1 > MAX_LENGTH) {
+      if (left || length + line.length > MAX_LIST_LENGTH) {
         left++
         continue
       }
