@@ -303,6 +303,18 @@ describe('the floors file format', () => {
       assert.equal(globToRegExp(glob).test(path), expected)
     })
   }
+
+  it('matches a path with a line break in it, before and after the named segment', () => {
+    for (const path of [
+      'db/migrations/a\nb.sql',
+      'db/migrations/a\rb.sql',
+      'db\n/migrations/1.sql',
+      'db\u2028x/migrations/1.sql',
+      'db/migrations/\u2029/1.sql'
+    ]) {
+      assert.equal(globToRegExp('**/migrations/**').test(path), true, JSON.stringify(path))
+    }
+  })
 })
 
 describe('the code review line', () => {
