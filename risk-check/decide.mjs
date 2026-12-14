@@ -76,7 +76,14 @@ export const globMatcher = (glob) => {
   return (path) => readings.some((reading) => reading.test(path))
 }
 
-const matchesAny = ({ path, globs }) => globs.some((glob) => globMatcher(glob)(path))
+// A PR can list 3,000 files, some with an old name too, so each glob compiles once.
+const matchers = new Map()
+const matcherOf = (glob) => {
+  if (!matchers.has(glob)) matchers.set(glob, globMatcher(glob))
+  return matchers.get(glob)
+}
+
+const matchesAny = ({ path, globs }) => globs.some((glob) => matcherOf(glob)(path))
 
 // Every change under .github/ is red, whatever the floors file says: these files
 // define the checks themselves, the floors file included.
