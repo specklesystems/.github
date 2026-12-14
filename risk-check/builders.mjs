@@ -52,3 +52,24 @@ export const files = (...paths) => paths.map((path) => ({ path }))
 
 export const run = (input) =>
   decide({ pr: pr(), files: files('src/a.ts'), reviews: [], writers, config, ...input })
+
+// Reads a floor summary as Markdown shows it, so a fence that breaks fails the test:
+// the text of the code spans of each list line, under the color of its heading.
+export const readSummary = (body) => {
+  const sections = {}
+  let color = null
+  for (const line of body.split('\n')) {
+    const heading = /^\*\*(Red|Yellow)\*\*, /.exec(line)
+    if (heading) sections[(color = heading[1].toLowerCase())] = []
+    if (!line.startsWith('- ')) continue
+    const spans = [...line.matchAll(/(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g)].map(
+      ([, , text]) =>
+        (/^ .* $/.test(text) && text.trim() ? text.slice(1, -1) : text).replace(
+          /\\u\{([0-9a-f]+)\}/g,
+          (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16))
+        )
+    )
+    sections[color].push(spans)
+  }
+  return sections
+}

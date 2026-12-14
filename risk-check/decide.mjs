@@ -47,11 +47,11 @@ export const parseConfig = (text) => {
         `${CONFIG_SECTIONS.map((key) => `"${key}:"`).join(', ')} or "  - <value>"`
     )
   }
-  for (const glob of [...config.yellow, ...config.red]) globToRegExp(glob)
+  for (const glob of [...config.yellow, ...config.red]) globMatcher(glob)
   return config
 }
 
-export const globToRegExp = (glob) => {
+export const globMatcher = (glob) => {
   let source = ''
   for (let i = 0; i < glob.length; i++) {
     const char = glob[i]
@@ -69,11 +69,21 @@ export const globToRegExp = (glob) => {
       source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&')
     }
   }
-  return new RegExp(`^${source}$`)
+  // A path can hold a line break, which `.` matches only with the `s` flag. A `?`
+  // takes a character beyond U+FFFF as one with the `u` flag and as two without
+  // it. A floor only raises a color, so a path that either reading matches gets it.
+  const readings = [new RegExp(`^${source}$`, 'su'), new RegExp(`^${source}$`, 's')]
+  return (path) => readings.some((reading) => reading.test(path))
 }
 
-const matchesAny = ({ path, globs }) =>
-  globs.some((glob) => globToRegExp(glob).test(path))
+// A PR can list 3,000 files, some with an old name too, so each glob compiles once.
+const matchers = new Map()
+const matcherOf = (glob) => {
+  if (!matchers.has(glob)) matchers.set(glob, globMatcher(glob))
+  return matchers.get(glob)
+}
+
+const matchesAny = ({ path, globs }) => globs.some((glob) => matcherOf(glob)(path))
 
 // Every change under .github/ is red, whatever the floors file says: these files
 // define the checks themselves, the floors file included.
@@ -191,15 +201,15 @@ const decideFromReviews = ({ pr, files, reviews, writers, config, picks }) => {
     ...status
   })
 
+  // `floors` is null when no floor applies: the PR moves changes that got theirs on
+  // their own PRs, or only bumps dependencies.
   const own = ownColor({ pr, files, picks })
-  if (own) return result({ color: 'green', state: 'success', description: own })
+  if (own)
+    return result({ color: 'green', floors: null, state: 'success', description: own })
 
   const sha = pr.headSha.slice(0, 7)
-  // The approver writes no finding for a minimum color (speckle-atlas#259), so the
-  // floor comment is the thread that someone answers for each floor path, also one
-  // that the approver's color meets. A PR that the check colors green itself gets
-  // none: it moves changes that got theirs on their own PRs, or only bumps
-  // dependencies.
+  // The approver writes no finding for a minimum color (speckle-atlas#259), so
+  // `floors` holds every floor path, also one that the approver's color meets.
   const floors = floorsOf({ files, config })
   const approverColor = latestApproverColor({ pr, reviews, isEngineer })
   if (!approverColor && !pr.fromFork) {

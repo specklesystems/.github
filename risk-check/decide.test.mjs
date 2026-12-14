@@ -12,7 +12,7 @@ import {
   pr,
   run
 } from './builders.mjs'
-import { floorRule, globToRegExp, parseConfig } from './decide.mjs'
+import { floorRule, globMatcher, parseConfig } from './decide.mjs'
 
 const repoConfig = parseConfig(
   readFileSync(new URL('./testdata/risk-floors.yml', import.meta.url), 'utf8')
@@ -296,13 +296,28 @@ describe('the floors file format', () => {
     ['**/migrations/**', 'a/b/migrations/c/1.ts', true],
     ['packages/*/auth/**', 'packages/server/auth/x.ts', true],
     ['packages/*/auth/**', 'packages/a/b/auth/x.ts', false],
+    ['src/?.ts', 'src/😀.ts', true],
+    ['src/??.ts', 'src/😀.ts', true],
+    ['src/???.ts', 'src/😀.ts', false],
     ['.betterleaks.toml', 'x.betterleaks.toml', false]
   ]
   for (const [glob, path, expected] of globCases) {
     it(`${expected ? 'matches' : 'does not match'} ${path} with ${glob}`, () => {
-      assert.equal(globToRegExp(glob).test(path), expected)
+      assert.equal(globMatcher(glob)(path), expected)
     })
   }
+
+  it('matches a path with a line break in it, before and after the named segment', () => {
+    for (const path of [
+      'db/migrations/a\nb.sql',
+      'db/migrations/a\rb.sql',
+      'db\n/migrations/1.sql',
+      'db\u2028x/migrations/1.sql',
+      'db/migrations/\u2029/1.sql'
+    ]) {
+      assert.equal(globMatcher('**/migrations/**')(path), true, JSON.stringify(path))
+    }
+  })
 })
 
 describe('the code review line', () => {

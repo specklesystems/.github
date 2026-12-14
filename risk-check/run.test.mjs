@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { readSummary } from './builders.mjs'
 
 const HEAD = 'a'.repeat(40)
 const NEXT = 'b'.repeat(40)
@@ -46,12 +47,13 @@ const approvalOf = (login) => ({
   commit_id: HEAD,
   body: ''
 })
-const greenReview = {
+const colorReview = (color, sha = HEAD) => ({
   user: { login: 'alice' },
   state: 'COMMENTED',
-  commit_id: HEAD,
-  body: `Approver result for commit ${HEAD.slice(0, 7)}: green\n\nNo findings.`
-}
+  commit_id: sha,
+  body: `Approver result for commit ${sha.slice(0, 7)}: ${color}\n\nNo findings.`
+})
+const greenReview = colorReview('green')
 const response = ({ value, status = 200 }) => ({
   ok: status < 400,
   status,
@@ -90,8 +92,8 @@ const run = async ({
         if (method === 'POST' && /^\/issues\/\d+\/labels$/.test(path)) {
           labels.push(...sent.labels)
         }
-        if (/^\/pulls\/\d+\/comments$/.test(path)) {
-          comments.push(sent)
+        if (/^\/issues\/(\d+\/comments|comments\/\d+)$/.test(path)) {
+          comments.push({ request: `${method} ${path}`, body: sent.body })
           return response({ value: {}, status: commentStatus })
         }
         return response({ value: {} })
@@ -286,64 +288,254 @@ describe('a PR that changes the floors file', () => {
   })
 })
 
-describe('a PR that changes a path the floors file lists', () => {
-  const yellowReview = {
-    ...greenReview,
-    body: `Approver result for commit ${HEAD.slice(0, 7)}: yellow\n\nMinimum color for agent configuration.`
-  }
-  const changed = [
-    { filename: 'AGENTS.md', status: 'modified' },
-    { filename: 'docs/agents/b.md', previous_filename: 'docs/agents/a.md', status: 'renamed' },
-    { filename: 'src/a.ts', status: 'modified' }
-  ]
-  const routes = ({ comments = [], reviews = [yellowReview] } = {}) => [
-    { match: '/pulls/3/files', value: changed },
-    { match: '/pulls/3/reviews', value: reviews },
-    { match: '/pulls/3/comments', value: comments },
-    {
-      match: '/contents/.github/risk-floors.yml?ref=main',
-      value: 'yellow:\n  - AGENTS.md\n  - docs/agents/**\n'
-    }
-  ]
-
-  it('gets one floor comment on each floor path when the approver color meets the floor', async (context) => {
-    const { statuses, comments } = await run({
-      context,
-      event: { action: 'opened', pull_request: { number: 3 } },
-      pulls: { 3: pull({ number: 3 }) },
-      routes: routes()
-    })
-    assert.equal(statuses.at(-1), 'aaaaaaa success: yellow: resolve each finding before the merge')
-    assert.deepEqual(
-      comments.map(({ path }) => path),
-      ['AGENTS.md', 'docs/agents/b.md']
-    )
+describe('the floor summary', () => {
+  const MARKER = '<!-- risk-check:floor-summary -->'
+  const floorsFile =
+    'red:\n  - "infra/**"\nyellow:\n  - AGENTS.md\n  - "docs/agents/**"\n  - "**/migrations/**"\n'
+  const modified = (filename) => ({ filename, status: 'modified' })
+  const renamed = (filename, from) => ({
+    filename,
+    previous_filename: from,
+    status: 'renamed'
   })
-
-  it('gets no second floor comment on a later run', async (context) => {
-    const existing = ['AGENTS.md', 'docs/agents/b.md'].map((path) => ({
-      user: { login: 'github-actions[bot]' },
-      body: `<!-- risk-floor:${path} -->\n**Minimum color yellow:** …`
-    }))
-    const { comments } = await run({
+  const checkComment = (id, body) => ({
+    id,
+    user: { login: 'github-actions[bot]', type: 'Bot' },
+    body
+  })
+  const summarize = ({
+    context,
+    files,
+    comments = [],
+    sha = HEAD,
+    reviews = [colorReview('yellow', sha)],
+    author,
+    commentStatus
+  }) =>
+    run({
       context,
       event: { action: 'synchronize', pull_request: { number: 3 } },
-      pulls: { 3: pull({ number: 3 }) },
-      routes: routes({ comments: existing })
+      pulls: { 3: { ...pull({ number: 3, sha }), ...(author && { user: author }) } },
+      routes: [
+        { match: '/pulls/3/files', value: files },
+        { match: '/pulls/3/reviews', value: reviews },
+        { match: '/issues/3/comments', value: comments },
+        { match: '/contents/.github/risk-floors.yml?ref=main', value: floorsFile }
+      ],
+      commentStatus
+    })
+  const paths = (entries = []) => entries.map(([path]) => path).sort()
+  const thread = (request) => /\/pulls\/3\/comments|graphql/.test(request)
+
+  const red = [
+    modified('.github/workflows/ci.yml'),
+    modified('.github/CODEOWNERS'),
+    modified('infra/main.tf'),
+    renamed('.github/moved.yml', 'src/moved.yml'),
+    renamed('infra/x.tf', 'docs/agents/x.tf'),
+    renamed('src/old-infra.tf', 'infra/old.tf'),
+    modified('.github/line\nbreak.yml')
+  ]
+  const yellow = [
+    modified('AGENTS.md'),
+    modified('docs/agents/a.md'),
+    renamed('docs/guide.md', 'docs/agents/guide.md'),
+    renamed('docs/agents/new.md', 'docs/new.md'),
+    modified('db/migrations/0001.sql'),
+    { filename: 'api/migrations/0002.sql', status: 'removed' },
+    modified('docs/agents/a`b``c.md'),
+    modified('db/migrations/<!-- hidden -->.sql'),
+    modified('docs/agents/@alice #1 [x](https://example.com).md'),
+    modified('docs/agents/\u202Egpj.md'),
+    modified('docs/agents/|pipe|.md')
+  ]
+  const other = [
+    ...Array.from({ length: 10 }, (_, index) => modified(`src/file-${index}.ts`)),
+    modified('README.md'),
+    renamed('src/renamed.ts', 'src/before.ts')
+  ]
+  const mixed = [...other.slice(0, 6), ...red, ...yellow, ...other.slice(6)]
+
+  it('lists every floor path of a PR in one comment, opens no review thread, and changes no result', async (context) => {
+    assert.equal(mixed.length, 30)
+    const { comments, requests, statuses, labels } = await summarize({
+      context,
+      files: mixed
+    })
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['POST /issues/3/comments']
+    )
+    assert.deepEqual(requests.filter(thread), [])
+    const [{ body }] = comments
+    assert.equal(
+      body.split('\n', 2).join('\n'),
+      `${MARKER}\n**Minimum colors at aaaaaaa:** 18 changed files have a minimum color, so this PR is at least red.`
+    )
+    assert.match(
+      body,
+      /^\*\*Red\*\*, 7 changed files, so another engineer approves the latest commit:$/m
+    )
+    assert.match(body, /^\*\*Yellow\*\*, 11 changed files:$/m)
+    const sections = readSummary(body)
+    assert.deepEqual(paths(sections.red), paths(red.map(({ filename }) => [filename])))
+    assert.deepEqual(
+      paths(sections.yellow),
+      paths(yellow.map(({ filename }) => [filename]))
+    )
+    const entryOf = (path) =>
+      [...sections.red, ...sections.yellow].find(([listedPath]) => listedPath === path)
+    assert.deepEqual(entryOf('src/old-infra.tf'), [
+      'src/old-infra.tf',
+      'infra/old.tf',
+      '.github/risk-floors.yml'
+    ])
+    assert.deepEqual(entryOf('docs/guide.md'), [
+      'docs/guide.md',
+      'docs/agents/guide.md',
+      '.github/risk-floors.yml'
+    ])
+    assert.deepEqual(entryOf('.github/moved.yml'), ['.github/moved.yml', '.github/'])
+    assert.deepEqual(entryOf('infra/x.tf'), ['infra/x.tf', '.github/risk-floors.yml'])
+    assert.equal(body.split('\n').filter((line) => line.startsWith('- ')).length, 18)
+    assert.doesNotMatch(body.replaceAll('\n', ''), /[\p{Cc}\p{Cf}]/u)
+    assert.equal(
+      statuses.at(-1),
+      'aaaaaaa failure: red: needs an approval of aaaaaaa from an engineer other than the author ' +
+        '(approver yellow, raised by .github/risk-floors.yml)'
+    )
+    assert.deepEqual(labels, ['risk:red'])
+  })
+
+  it('writes nothing on a rerun that finds the same floors', async (context) => {
+    const first = await summarize({ context, files: mixed })
+    const { comments } = await summarize({
+      context,
+      files: mixed,
+      comments: [checkComment(11, first.comments[0].body)]
     })
     assert.deepEqual(comments, [])
   })
 
-  it('gets its floor comments before an approver color, and stays failing with the emergency label when GitHub refuses one', async (context) => {
-    const { statuses, comments } = await run({
+  it('rewrites only its own summary on a push that adds, removes and renames floor paths', async (context) => {
+    const first = await summarize({
       context,
-      event: { action: 'opened', pull_request: { number: 3 } },
-      pulls: { 3: pull({ number: 3, labels: ['emergency'] }) },
-      routes: routes({ reviews: [] }),
+      files: [modified('AGENTS.md'), modified('docs/agents/a.md'), modified('src/a.ts')]
+    })
+    const copied = {
+      id: 12,
+      user: { login: 'alice', type: 'User' },
+      body: `${first.comments[0].body}\n\nI read these.`
+    }
+    const note = checkComment(13, 'Another note from a workflow of the repo.')
+    const { comments, requests } = await summarize({
+      context,
+      sha: NEXT,
+      files: [
+        renamed('docs/kept.md', 'docs/agents/a.md'),
+        modified('docs/agents/added.md'),
+        modified('src/a.ts')
+      ],
+      comments: [copied, checkComment(11, first.comments[0].body), note]
+    })
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['PATCH /issues/comments/11']
+    )
+    assert.deepEqual(requests.filter(thread), [])
+    const [{ body }] = comments
+    assert.ok(body.startsWith(`${MARKER}\n**Minimum colors at bbbbbbb:** 2 changed files`))
+    const sections = readSummary(body)
+    assert.deepEqual(paths(sections.yellow), ['docs/agents/added.md', 'docs/kept.md'])
+    assert.equal(sections.red, undefined)
+  })
+
+  it('posts nothing on a PR with no floor path', async (context) => {
+    const { comments } = await summarize({ context, files: [modified('src/a.ts')] })
+    assert.deepEqual(comments, [])
+  })
+
+  it('says that no floor applies once a push takes the last floor path away', async (context) => {
+    const first = await summarize({ context, files: [modified('AGENTS.md')] })
+    const { comments } = await summarize({
+      context,
+      sha: NEXT,
+      files: [modified('src/a.ts')],
+      comments: [checkComment(11, first.comments[0].body)]
+    })
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['PATCH /issues/comments/11']
+    )
+    assert.ok(
+      comments[0].body.startsWith(
+        `${MARKER}\n**Minimum colors at bbbbbbb:** none apply to the changed files.`
+      )
+    )
+    assert.deepEqual(readSummary(comments[0].body), {})
+  })
+
+  it('says that no floor applies once the check colors the PR green itself', async (context) => {
+    const first = await summarize({ context, files: [modified('AGENTS.md')] })
+    const { comments, statuses } = await summarize({
+      context,
+      sha: NEXT,
+      author: { login: 'dependabot[bot]', type: 'Bot' },
+      files: [modified('package.json')],
+      comments: [checkComment(11, first.comments[0].body)]
+    })
+    assert.equal(statuses.at(-1), 'bbbbbbb success: green: Dependabot dependency update')
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['PATCH /issues/comments/11']
+    )
+    assert.ok(
+      comments[0].body.startsWith(
+        `${MARKER}\n**Minimum colors at bbbbbbb:** none apply, because the risk check colors this PR green itself.`
+      )
+    )
+  })
+
+  it('keeps its first summary and deletes a second one of its own', async (context) => {
+    const first = await summarize({ context, files: [modified('AGENTS.md')] })
+    const { comments } = await summarize({
+      context,
+      files: [modified('AGENTS.md')],
+      comments: [
+        checkComment(11, first.comments[0].body),
+        checkComment(14, first.comments[0].body)
+      ]
+    })
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['DELETE /issues/comments/14']
+    )
+  })
+
+  it('posts its summary before the PR has an approver color', async (context) => {
+    const { comments, statuses } = await summarize({
+      context,
+      files: [modified('AGENTS.md')],
+      reviews: []
+    })
+    assert.deepEqual(
+      comments.map(({ request }) => request),
+      ['POST /issues/3/comments']
+    )
+    assert.match(statuses.at(-1), /^aaaaaaa failure: No approver color for aaaaaaa/)
+  })
+
+  it('keeps a passing result when GitHub refuses the summary', async (context) => {
+    const { comments, statuses } = await summarize({
+      context,
+      files: [modified('AGENTS.md')],
       commentStatus: 403
     })
-    assert.equal(comments[0].path, 'AGENTS.md')
-    assert.match(statuses.at(-1), /^aaaaaaa failure: No approver color for aaaaaaa/)
+    assert.equal(comments.length, 1)
+    assert.equal(
+      statuses.at(-1),
+      'aaaaaaa success: yellow: resolve each finding before the merge'
+    )
   })
 })
 

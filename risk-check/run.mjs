@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { COLORS, decide, parseConfig, reviewLineToTrace } from './decide.mjs'
+import { SUMMARY_MARKER, floorSummary } from './floor-summary.mjs'
 import {
   addLabel,
   api,
@@ -18,6 +19,8 @@ const WRITE_PERMISSIONS = new Set(['admin', 'write'])
 const COMMIT_FILES_PAGE = 300
 const MAX_PICKS = 20
 const MAX_LIST_PAGES = 10
+// The workflow writes with its own token, so this login is the check's own.
+const CHECK_LOGIN = 'github-actions[bot]'
 
 const loadConfig = async ({ defaultBranch }) =>
   parseConfig(
@@ -105,37 +108,29 @@ const loadPicks = async ({ pull }) => {
   return picks
 }
 
-const floorMarker = (path) => `<!-- risk-floor:${path} -->`
-
-const floorBody = ({ path, name, color, rule }) => {
-  const match = name === path ? `\`${path}\`` : `\`${path}\` was \`${name}\`, which`
-  return (
-    `${floorMarker(path)}\n**Minimum color ${color}:** ${match} matches \`${rule}\`` +
-    `${color === 'red' ? ', so another engineer approves the latest commit' : ''}. ` +
-    'Answer this like an approver finding: reply with why the change is safe, then resolve.'
+// One PR comment, not a review thread per path, so the floors add no thread that
+// the merge waits for. Two runs that race can both post one; the next run deletes
+// the later one.
+const syncFloorSummary = async ({ number, headSha, floors }) => {
+  const [summary, ...copies] = (
+    await paginate({ path: `/issues/${number}/comments` })
+  ).filter(
+    ({ user, body }) => user?.login === CHECK_LOGIN && body?.startsWith(SUMMARY_MARKER)
   )
-}
-
-const postFloorComments = async ({ number, headSha, floors }) => {
-  if (!floors.length) return
-  const existing = (await paginate({ path: `/pulls/${number}/comments` }))
-    .filter(({ user }) => user?.login === 'github-actions[bot]')
-    .map(({ body }) => body)
-  for (const floor of floors) {
-    if (existing.some((body) => body.startsWith(floorMarker(floor.path)))) continue
-    const comment = {
-      body: floorBody(floor),
-      commit_id: headSha,
-      path: floor.path,
-      subject_type: 'file'
-    }
-    const path = `/pulls/${number}/comments`
-    await api({ method: 'POST', path, body: comment }).catch(async (error) => {
-      if (error.status !== 422) throw error
-      await api({ method: 'POST', path, body: { ...comment, side: 'LEFT' } })
-    })
+  if (!summary && !floors?.length) return
+  const body = floorSummary({ headSha, floors })
+  if (!summary) {
+    await api({ method: 'POST', path: `/issues/${number}/comments`, body: { body } })
+  } else if (summary.body !== body) {
+    await api({ method: 'PATCH', path: `/issues/comments/${summary.id}`, body: { body } })
+  }
+  for (const { id } of copies) {
+    await api({ method: 'DELETE', path: `/issues/comments/${id}` }).catch(unless404(null))
   }
 }
+
+const escapeData = (text) =>
+  text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
 
 // A commit status belongs to a commit, not to a PR, so a second open PR with the
 // same head would share one result: the check refuses to color either. GitHub's
@@ -232,16 +227,13 @@ const evaluate = async ({ action, pull }) => {
     return null
   }
 
-  // A crash lets the workflow pass a PR with the emergency label (failed-run.mjs),
-  // and the label never waives a missing approver color, so a comment that fails
-  // keeps a failing result. A passing result still crashes, so only the emergency
-  // label passes a PR whose floor comments failed.
-  try {
-    await postFloorComments({ number, headSha: pr.headSha, floors: result.floors })
-  } catch (error) {
-    if (result.state !== 'failure') throw error
-    console.error(error.message)
-  }
+  // The summary gates nothing, so a failed write changes no result. A crash would:
+  // the workflow then writes an error, or passes a PR with the emergency label
+  // (failed-run.mjs), which never waives a missing approver color.
+  await syncFloorSummary({ number, headSha: pr.headSha, floors: result.floors }).catch(
+    (error) =>
+      console.log(`::warning::The floor summary was not written: ${escapeData(error.message)}`)
+  )
   for (const color of COLORS) {
     const label = `risk:${color}`
     if (color === result.color && !pr.labels.includes(label))
