@@ -118,7 +118,7 @@ const run = async ({
         return response({ value: [{ filename: 'src/a.ts' }] })
       if (path.includes('/reviews?')) return response({ value: [greenReview] })
       if (path.includes('/permission'))
-        return response({ value: { permission: 'write' } })
+        return response({ value: { permission: 'write', role_name: 'maintain' } })
       if (path.includes('/comments?')) return response({ value: [] })
       return response({ value: { message: 'Not Found' }, status: 404 })
     }
@@ -750,7 +750,10 @@ describe('a merge', () => {
 
   it('from an author without write access, approved once, gets no label and settles one later', async (context) => {
     const routes = [
-      { match: '/collaborators/alice/permission', value: { permission: 'read' } },
+      {
+        match: '/collaborators/alice/permission',
+        value: { permission: 'read', role_name: 'read' }
+      },
       reviewsOf3({ ...greenReview, user: { login: 'bob' } }, approvalOf('bob')),
       rulesOfMain(standardRules)
     ]
@@ -763,6 +766,37 @@ describe('a merge', () => {
       routes
     })
     assert.ok(later.requests.includes(`DELETE /issues/3/labels/${LABEL}`))
+  })
+})
+
+describe('the role of an account', () => {
+  const opened = { action: 'opened', pull_request: { number: 3 } }
+  const writeRole = {
+    match: '/collaborators/alice/permission',
+    value: { permission: 'write', role_name: 'write' }
+  }
+
+  it('write makes no engineer: the PR of an author with it needs an approval', async (context) => {
+    const { statuses } = await run({
+      context,
+      event: opened,
+      pulls: { 3: pull({ number: 3 }) },
+      routes: [writeRole]
+    })
+    assert.equal(
+      statuses.at(-1),
+      'aaaaaaa failure: green: a PR from outside engineering needs an approval of aaaaaaa from an engineer'
+    )
+  })
+
+  it('maintain makes an engineer, whose approval passes that PR', async (context) => {
+    const { statuses } = await run({
+      context,
+      event: opened,
+      pulls: { 3: pull({ number: 3 }) },
+      routes: [writeRole, reviewsOf3(greenReview, approvalOf('bob'))]
+    })
+    assert.equal(statuses.at(-1), 'aaaaaaa success: green')
   })
 })
 

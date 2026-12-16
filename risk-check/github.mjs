@@ -2,6 +2,11 @@ const { GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID } =
   process.env
 const runUrl = `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`
 
+// The repo roles of an engineer: the engineering team holds maintain on every repo
+// in scope, and the run's token cannot read team membership (ADR-0006 of the change
+// gate spec in the atlas).
+export const ENGINEER_ROLES = new Set(['admin', 'maintain'])
+
 export const api = async ({ method = 'GET', path, body, raw = false }) => {
   const response = await fetch(
     `https://api.github.com/repos/${GITHUB_REPOSITORY}${path}`,

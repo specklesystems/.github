@@ -18,10 +18,12 @@ const pull = ({
   fork = false,
   labels = ['emergency'],
   changedFiles = 1,
+  author = 'alice',
   body = `Summary.\n\nReviewed at ${HEAD.slice(0, 7)}`
 } = {}) => ({
   number,
   body,
+  user: { login: author },
   changed_files: changedFiles,
   labels: labels.map((name) => ({ name })),
   head: { sha, repo: fork ? { full_name: 'mallory/r' } : repo }
@@ -35,7 +37,7 @@ const response = ({ value, status = 200 }) => ({
 
 let runs = 0
 // failed-run.mjs works on import, so each case imports it again under a new URL.
-const run = async ({ pulls, files = {}, context }) => {
+const run = async ({ pulls, files = {}, roles = {}, context }) => {
   const printed = []
   context.mock.method(console, 'log', (line) => printed.push(line))
   context.mock.method(globalThis, 'fetch', async (url) => {
@@ -44,6 +46,11 @@ const run = async ({ pulls, files = {}, context }) => {
     if (listed) {
       const value = files[listed[1]] ?? [{ filename: 'src/a.ts' }]
       return value.status ? response(value) : response({ value })
+    }
+    const role = path.match(/^\/collaborators\/([^/]+)\/permission$/)
+    if (role) {
+      const role_name = roles[role[1]] ?? 'maintain'
+      return response({ value: { permission: 'write', role_name } })
     }
     const one = path.match(/^\/pulls\/(\d+)$/)
     if (one)
@@ -75,6 +82,15 @@ describe('a failed run', () => {
 
   it('passes no PR from a fork', async (context) => {
     assert.equal(await run({ context, pulls: [pull({ fork: true })] }), 'false')
+  })
+
+  it('passes no PR from an author outside engineering', async (context) => {
+    const result = await run({
+      context,
+      pulls: [pull({ author: 'dave' })],
+      roles: { dave: 'write' }
+    })
+    assert.equal(result, 'false')
   })
 
   it('passes nothing when no open PR has the head commit', async (context) => {

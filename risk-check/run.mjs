@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { COLORS, decide, parseConfig, reviewLineToTrace } from './decide.mjs'
 import { SUMMARY_MARKER, floorSummary } from './floor-summary.mjs'
 import {
+  ENGINEER_ROLES,
   addLabel,
   api,
   paginate,
@@ -30,20 +31,22 @@ const loadConfig = async ({ defaultBranch }) =>
     }).catch(unless404(''))
   )
 
-const loadWriters = async ({ logins }) => {
-  const permissions = await Promise.all(
+// GitHub reports the maintain role as the permission write, so `role_name` is what
+// tells an engineer from another account with write access.
+const loadAccess = async ({ logins }) => {
+  const access = await Promise.all(
     [...new Set(logins)].map(async (login) => {
-      const { permission } = await api({
+      const { permission, role_name } = await api({
         path: `/collaborators/${encodeURIComponent(login)}/permission`
-      }).catch(unless404({ permission: 'none' }))
-      return [login, permission]
+      }).catch(unless404({ permission: 'none', role_name: 'none' }))
+      return { login, permission, role: role_name }
     })
   )
-  return new Set(
-    permissions
-      .filter(([, permission]) => WRITE_PERMISSIONS.has(permission))
-      .map(([login]) => login)
-  )
+  const whose = (keep) => new Set(access.filter(keep).map(({ login }) => login))
+  return {
+    writers: whose(({ permission }) => WRITE_PERMISSIONS.has(permission)),
+    engineers: whose(({ role }) => ENGINEER_ROLES.has(role))
+  }
 }
 
 // A branch name alone proves nothing: anyone can create a branch named dev. Only a
@@ -204,9 +207,9 @@ const evaluate = async ({ action, pull }) => {
       previousPath: previous_filename
     })),
     reviews: reviewList,
-    writers: await loadWriters({
+    ...(await loadAccess({
       logins: [pr.authorLogin, ...reviewList.map(({ login }) => login)]
-    }),
+    })),
     config,
     headFloors: await loadHeadFloors({ files, headSha: pull.head.sha }),
     picks

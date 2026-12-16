@@ -47,11 +47,22 @@ export const approval = (login, overrides = {}) => ({
   ...overrides
 })
 
-export const writers = new Set(['alice', 'bob', 'carol', 'SpeckleDevBot'])
+export const writers = new Set(['alice', 'bob', 'carol', 'dave', 'erin', 'SpeckleDevBot'])
+// SpeckleDevBot has the role too, so the tests show that the floors file still
+// keeps a machine account from counting.
+export const engineers = new Set(['alice', 'bob', 'carol', 'SpeckleDevBot'])
 export const files = (...paths) => paths.map((path) => ({ path }))
 
 export const run = (input) =>
-  decide({ pr: pr(), files: files('src/a.ts'), reviews: [], writers, config, ...input })
+  decide({
+    pr: pr(),
+    files: files('src/a.ts'),
+    reviews: [],
+    writers,
+    engineers,
+    config,
+    ...input
+  })
 
 // Reads a floor summary as Markdown shows it, so a fence that breaks fails the test:
 // the text of the code spans of each list line, under the color of its heading.

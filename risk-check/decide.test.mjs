@@ -170,6 +170,50 @@ describe('a red PR', () => {
   })
 })
 
+describe('a PR from somebody with write access outside engineering', () => {
+  const outside = pr({ authorLogin: 'dave' })
+  const own = (color) => colorReview(color, { login: 'dave' })
+
+  it('fails at green without an approval of the head from an engineer', () => {
+    const result = run({ pr: outside, reviews: [own('green')] })
+    assert.equal(result.color, 'green')
+    assert.equal(result.state, 'failure')
+    assert.equal(
+      result.description,
+      'green: a PR from outside engineering needs an approval of a1b2c3d from an engineer'
+    )
+  })
+
+  it('passes at yellow on an approval of the head from an engineer', () => {
+    const result = run({ pr: outside, reviews: [own('yellow'), approval('bob')] })
+    assert.equal(result.state, 'success')
+  })
+
+  it('does not count an approval from another writer outside engineering', () => {
+    const result = run({ pr: outside, reviews: [own('green'), approval('erin')] })
+    assert.equal(result.state, 'failure')
+  })
+
+  it('gets no pass from the emergency label at red', () => {
+    const result = run({
+      pr: pr({ authorLogin: 'dave', labels: ['emergency'] }),
+      reviews: [own('red')]
+    })
+    assert.equal(result.state, 'failure')
+    assert.equal(result.emergency, false)
+  })
+
+  it('passes at red on one approval from an engineer', () => {
+    const result = run({ pr: outside, reviews: [own('red'), approval('bob')] })
+    assert.equal(result.state, 'success')
+  })
+
+  it('cannot approve the red PR of an engineer', () => {
+    const result = run({ reviews: [colorReview('red'), approval('dave')] })
+    assert.equal(result.state, 'failure')
+  })
+})
+
 describe('a Dependabot PR', () => {
   const dependabot = pr({ authorLogin: 'dependabot[bot]', authorIsBot: true })
 
@@ -504,6 +548,7 @@ describe('after the merge', () => {
     ['an account GitHub calls a bot', [approval('bob', { isBot: true })]],
     ['a machine account in the floors file', [approval('SpeckleDevBot')]],
     ['an account without write access', [approval('mallory')]],
+    ['a writer outside engineering', [approval('dave')]],
     ['an earlier commit', [approval('bob', { commitId: OLD })]],
     [
       'a reviewer who later requested changes',
