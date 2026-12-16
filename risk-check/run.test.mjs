@@ -15,6 +15,7 @@ Object.assign(process.env, {
   GITHUB_REPOSITORY: 'o/r',
   GITHUB_SERVER_URL: 'https://github.com',
   GITHUB_RUN_ID: '1',
+  GITHUB_RUN_ATTEMPT: '1',
   GITHUB_EVENT_PATH: eventPath
 })
 
@@ -845,6 +846,37 @@ describe('the role of an account', () => {
           match: '/issues/3/events',
           value: [
             { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'bob' } }
+          ]
+        },
+        reviewsOf3(colorReview('red'))
+      ]
+    })
+    assert.match(statuses.at(-1), /^aaaaaaa failure: red: needs an approval/)
+  })
+
+  it('a re-run of a labeled event asks the issue events who added the label last', async (context) => {
+    context.after(() => (process.env.GITHUB_RUN_ATTEMPT = '1'))
+    process.env.GITHUB_RUN_ATTEMPT = '2'
+    const { statuses } = await run({
+      context,
+      event: {
+        action: 'labeled',
+        label: { name: 'emergency' },
+        sender: { login: 'bob' },
+        pull_request: { number: 3 }
+      },
+      pulls: { 3: pull({ number: 3, labels: ['emergency'] }) },
+      routes: [
+        {
+          match: '/collaborators/dave/permission',
+          value: { permission: 'write', role_name: 'write' }
+        },
+        {
+          match: '/issues/3/events',
+          value: [
+            { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+            { event: 'unlabeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+            { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'dave' } }
           ]
         },
         reviewsOf3(colorReview('red'))
