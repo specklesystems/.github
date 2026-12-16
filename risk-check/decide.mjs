@@ -121,9 +121,9 @@ const isDependencyUpdate = ({ pr, files }) =>
       !path.startsWith('.github/') && DEPENDENCY_FILES.has(path.split('/').at(-1))
   )
 
-const latestApproverColor = ({ pr, reviews, isWriter }) => {
+const latestApproverColor = ({ pr, reviews, isTrusted }) => {
   const colors = reviews
-    .filter((review) => review.commitId === pr.headSha && isWriter(review.login))
+    .filter((review) => review.commitId === pr.headSha && isTrusted(review.login))
     .map((review) => APPROVER_RESULT.exec(review.body ?? ''))
     .filter((match) => match && pr.headSha.startsWith(match[1]))
     .map((match) => match[2])
@@ -143,7 +143,15 @@ const writerIn =
 const engineerIn =
   ({ engineers, config }) =>
   (login) =>
-    engineers.has(login) && !isMachine({ login, config })
+    Boolean(login) && engineers.has(login) && !isMachine({ login, config })
+
+// The check sees who opened a PR, not who pushed to it: a writer outside engineering
+// who pushes to an engineer's branch must not color the new head themselves, so
+// only an engineer's color counts, or the author's own (ADR-0006).
+const trustedIn =
+  ({ pr, isWriter, isEngineer }) =>
+  (login) =>
+    isEngineer(login) || (login === pr.authorLogin && isWriter(login))
 
 const neededApprovals = ({ pr, isWriter }) =>
   pr.authorIsBot || !isWriter(pr.authorLogin) ? 2 : 1
@@ -176,12 +184,19 @@ const approvalsOfHead = ({ pr, reviews, isEngineer }) => {
 
 // The emergency label does nothing on a PR from a fork: an engineer who needs the
 // change at once pushes it to a branch of this repo (speckle-next#3 review thread).
-// Nor on a PR from somebody outside engineering, who could add the label themselves.
-const redStatus = ({ pr, approvers, needed, reviewed }) => {
+// Any writer can add a label, so it counts only on an engineer's PR and only when an
+// engineer added it (ADR-0006).
+const emergencyCounts = ({ pr, isEngineer }) =>
+  pr.labels.includes('emergency') &&
+  !pr.fromFork &&
+  isEngineer(pr.authorLogin) &&
+  isEngineer(pr.emergencyBy)
+
+const redStatus = ({ pr, approvers, needed, isEngineer }) => {
   if (approvers.length >= needed) {
     return { state: 'success', description: `red, approved by ${approvers.join(', ')}` }
   }
-  if (pr.labels.includes('emergency') && !reviewed) {
+  if (emergencyCounts({ pr, isEngineer })) {
     return {
       state: 'success',
       emergency: true,
@@ -234,7 +249,8 @@ const decideFromReviews = ({ pr, files, reviews, writers, engineers, config, pic
   // The approver writes no finding for a minimum color (speckle-atlas#259), so
   // `floors` holds every floor path, also one that the approver's color meets.
   const floors = floorsOf({ files, config })
-  const approverColor = latestApproverColor({ pr, reviews, isWriter })
+  const isTrusted = trustedIn({ pr, isWriter, isEngineer })
+  const approverColor = latestApproverColor({ pr, reviews, isTrusted })
   if (!approverColor && !pr.fromFork) {
     return result({
       color: null,
@@ -253,7 +269,7 @@ const decideFromReviews = ({ pr, files, reviews, writers, engineers, config, pic
   const raised = raisedBy.length ? ` (${source} .github/risk-floors.yml)` : ''
 
   if (color === 'red') {
-    const status = redStatus({ pr, approvers, needed, reviewed })
+    const status = redStatus({ pr, approvers, needed, isEngineer })
     return result({
       color,
       raisedBy,

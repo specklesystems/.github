@@ -162,11 +162,63 @@ describe('a red PR', () => {
 
   it('passes with the emergency label', () => {
     const result = run({
-      pr: pr({ labels: ['emergency'] }),
+      pr: pr({ labels: ['emergency'], emergencyBy: 'alice' }),
       reviews: [colorReview('red')]
     })
     assert.equal(result.state, 'success')
     assert.equal(result.emergency, true)
+  })
+
+  it('gets no pass from an emergency label that a writer outside engineering added', () => {
+    const result = run({
+      pr: pr({ labels: ['emergency'], emergencyBy: 'dave' }),
+      reviews: [colorReview('red')]
+    })
+    assert.equal(result.state, 'failure')
+    assert.equal(result.emergency, false)
+  })
+
+  it('from a bot gets no pass from the emergency label', () => {
+    const result = run({
+      pr: { ...botPr, labels: ['emergency'], emergencyBy: 'alice' },
+      reviews: [colorReview('red', { login: 'bob' }), approval('bob')]
+    })
+    assert.equal(result.state, 'failure')
+    assert.equal(result.emergency, false)
+  })
+})
+
+describe('a color review', () => {
+  it('from a writer outside engineering does not count on the PR of an engineer', () => {
+    const result = run({ reviews: [colorReview('green', { login: 'dave' })] })
+    assert.equal(result.state, 'failure')
+    assert.equal(
+      result.description,
+      'No approver color for a1b2c3d. Run /approver https://github.com/o/r/pull/7'
+    )
+  })
+
+  it('from a writer outside engineering does not lower the red of an engineer', () => {
+    const result = run({
+      reviews: [colorReview('red'), colorReview('green', { login: 'dave' })]
+    })
+    assert.equal(result.color, 'red')
+    assert.equal(result.state, 'failure')
+  })
+})
+
+describe('a PR from a machine account', () => {
+  it('from Dependabot passes at green without an approval', () => {
+    const result = run({ pr: botPr, reviews: [colorReview('green', { login: 'bob' })] })
+    assert.equal(result.state, 'success')
+  })
+
+  it('from an account the floors file lists under bots passes at green without an approval', () => {
+    const result = run({
+      pr: pr({ authorLogin: 'SpeckleDevBot' }),
+      reviews: [colorReview('green', { login: 'bob' })]
+    })
+    assert.equal(result.state, 'success')
   })
 })
 
@@ -194,9 +246,9 @@ describe('a PR from somebody with write access outside engineering', () => {
     assert.equal(result.state, 'failure')
   })
 
-  it('gets no pass from the emergency label at red', () => {
+  it('gets no pass from the emergency label at red, also when an engineer added it', () => {
     const result = run({
-      pr: pr({ authorLogin: 'dave', labels: ['emergency'] }),
+      pr: pr({ authorLogin: 'dave', labels: ['emergency'], emergencyBy: 'bob' }),
       reviews: [own('red')]
     })
     assert.equal(result.state, 'failure')
@@ -292,7 +344,7 @@ describe('a PR that changes the floors file', () => {
 
   it('does not pass on the emergency label', () => {
     const result = run({
-      pr: pr({ labels: ['emergency'] }),
+      pr: pr({ labels: ['emergency'], emergencyBy: 'alice' }),
       files: files('.github/risk-floors.yml'),
       reviews: [colorReview('red')],
       headFloors: unreadable
@@ -308,7 +360,7 @@ describe('a PR that changes the floors file', () => {
 
   it('fails when the check got no file at its head, also with the emergency label', () => {
     const result = run({
-      pr: pr({ labels: ['emergency'] }),
+      pr: pr({ labels: ['emergency'], emergencyBy: 'alice' }),
       files: files('.github/risk-floors.yml'),
       reviews: [colorReview('red')],
       headFloors: { unread: 'HTTP 502' }
@@ -483,7 +535,7 @@ describe('the code review line', () => {
 
   it('is not waived by the emergency label', () => {
     const result = run({
-      pr: described('Summary.', { labels: ['emergency'] }),
+      pr: described('Summary.', { labels: ['emergency'], emergencyBy: 'alice' }),
       reviews: [colorReview('red')]
     })
     assert.equal(result.state, 'failure')
@@ -582,7 +634,7 @@ describe('after the merge', () => {
       true
     )
     const emergency = merged({
-      pr: pr({ labels: ['emergency'] }),
+      pr: pr({ labels: ['emergency'], emergencyBy: 'alice' }),
       reviews: [colorReview('red')],
       merge: merge({ requiredApprovals: 0 })
     })
@@ -599,7 +651,7 @@ describe('after the merge', () => {
 
   it('takes no later color review from the author as the review after an emergency', () => {
     const result = merged({
-      pr: pr({ labels: ['emergency'] }),
+      pr: pr({ labels: ['emergency'], emergencyBy: 'alice' }),
       reviews: [colorReview('red'), colorReview('green')],
       merge: merge({ requiredApprovals: 0 })
     })

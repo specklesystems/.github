@@ -5,6 +5,7 @@ import {
   ENGINEER_ROLES,
   addLabel,
   api,
+  labelAddedBy,
   paginate,
   removeLabel,
   setStatus,
@@ -188,12 +189,16 @@ const evaluate = async ({ action, pull }) => {
       commitId: review.commit_id,
       body: review.body
     }))
+  const labels = pull.labels.map(({ name }) => name)
   const pr = {
     headSha: pull.head.sha,
     url: pull.html_url,
     authorLogin: pull.user.login,
     authorIsBot: pull.user.type === 'Bot',
-    labels: pull.labels.map(({ name }) => name),
+    labels,
+    emergencyBy: labels.includes('emergency')
+      ? await labelAddedBy({ number, label: 'emergency' })
+      : null,
     baseRef,
     headRef: pull.head.ref,
     headGated,
@@ -208,7 +213,11 @@ const evaluate = async ({ action, pull }) => {
     })),
     reviews: reviewList,
     ...(await loadAccess({
-      logins: [pr.authorLogin, ...reviewList.map(({ login }) => login)]
+      logins: [
+        pr.authorLogin,
+        ...reviewList.map(({ login }) => login),
+        ...(pr.emergencyBy ? [pr.emergencyBy] : [])
+      ]
     })),
     config,
     headFloors: await loadHeadFloors({ files, headSha: pull.head.sha }),

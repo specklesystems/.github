@@ -37,7 +37,7 @@ const response = ({ value, status = 200 }) => ({
 
 let runs = 0
 // failed-run.mjs works on import, so each case imports it again under a new URL.
-const run = async ({ pulls, files = {}, roles = {}, context }) => {
+const run = async ({ pulls, files = {}, roles = {}, labelers = {}, context }) => {
   const printed = []
   context.mock.method(console, 'log', (line) => printed.push(line))
   context.mock.method(globalThis, 'fetch', async (url) => {
@@ -51,6 +51,12 @@ const run = async ({ pulls, files = {}, roles = {}, context }) => {
     if (role) {
       const role_name = roles[role[1]] ?? 'maintain'
       return response({ value: { permission: 'write', role_name } })
+    }
+    const events = path.match(/^\/issues\/(\d+)\/events\?/)
+    if (events) {
+      const login = labelers[events[1]] ?? 'alice'
+      const labeled = { event: 'labeled', label: { name: 'emergency' }, actor: { login } }
+      return response({ value: [labeled] })
     }
     const one = path.match(/^\/pulls\/(\d+)$/)
     if (one)
@@ -89,6 +95,16 @@ describe('a failed run', () => {
       context,
       pulls: [pull({ author: 'dave' })],
       roles: { dave: 'write' }
+    })
+    assert.equal(result, 'false')
+  })
+
+  it('passes no PR whose emergency label a writer outside engineering added', async (context) => {
+    const result = await run({
+      context,
+      pulls: [pull()],
+      roles: { dave: 'write' },
+      labelers: { 3: 'dave' }
     })
     assert.equal(result, 'false')
   })

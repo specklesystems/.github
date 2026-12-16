@@ -40,6 +40,12 @@ export const paginate = async ({ path }) => {
   }
 }
 
+// The account that last added the label: GitHub lists issue events oldest first.
+export const labelAddedBy = async ({ number, label }) =>
+  (await paginate({ path: `/issues/${number}/events` }))
+    .filter((event) => event.event === 'labeled' && event.label?.name === label)
+    .at(-1)?.actor?.login ?? null
+
 export const unless404 = (fallback) => (error) => {
   if (error.status === 404) return fallback
   throw error

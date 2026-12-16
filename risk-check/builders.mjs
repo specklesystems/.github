@@ -16,6 +16,7 @@ export const pr = (overrides = {}) => ({
   authorLogin: 'alice',
   authorIsBot: false,
   labels: [],
+  emergencyBy: null,
   baseRef: 'main',
   headRef: 'alice/change',
   headGated: false,

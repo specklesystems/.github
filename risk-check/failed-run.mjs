@@ -1,24 +1,34 @@
-import { ENGINEER_ROLES, api, paginate } from './github.mjs'
+import { ENGINEER_ROLES, api, labelAddedBy, paginate } from './github.mjs'
 import { reviewedCommit } from './review-line.mjs'
 
 const FLOORS_FILE = '.github/risk-floors.yml'
 const { GITHUB_REPOSITORY, HEAD_SHA } = process.env
 
+const isEngineer = async (login) =>
+  Boolean(login) &&
+  ENGINEER_ROLES.has(
+    (await api({ path: `/collaborators/${encodeURIComponent(login)}/permission` }))
+      .role_name
+  )
+
 // A PR that changes the floors file can make the run fail on purpose, so it gets
 // no pass; nor does a PR whose changed files the check cannot list in full. The
 // normal gate does not waive the code review line, so neither does this pass. As in
-// the normal gate, the label passes only the PR of an engineer.
+// the normal gate, the label counts only on an engineer's PR and only when an
+// engineer added it.
 const passes = async ({ number, head, labels, user }) => {
   if (head.repo?.full_name !== GITHUB_REPOSITORY) return false
   if (!labels.some(({ name }) => name === 'emergency')) return false
-  const [{ changed_files, body }, files, { role_name }] = await Promise.all([
+  const [{ changed_files, body }, files, byEngineer, labeler] = await Promise.all([
     api({ path: `/pulls/${number}` }),
     paginate({ path: `/pulls/${number}/files` }),
-    api({ path: `/collaborators/${encodeURIComponent(user.login)}/permission` })
+    isEngineer(user.login),
+    labelAddedBy({ number, label: 'emergency' })
   ])
   const reviewed = reviewedCommit(body)
   return (
-    ENGINEER_ROLES.has(role_name) &&
+    byEngineer &&
+    (await isEngineer(labeler)) &&
     Boolean(reviewed && head.sha.startsWith(reviewed)) &&
     files.length >= changed_files &&
     !files.some(({ filename, previous_filename }) =>

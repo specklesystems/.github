@@ -120,6 +120,7 @@ const run = async ({
       if (path.includes('/permission'))
         return response({ value: { permission: 'write', role_name: 'maintain' } })
       if (path.includes('/comments?')) return response({ value: [] })
+      if (path.includes('/events?')) return response({ value: [] })
       return response({ value: { message: 'Not Found' }, status: 404 })
     }
   )
@@ -797,6 +798,32 @@ describe('the role of an account', () => {
       routes: [writeRole, reviewsOf3(greenReview, approvalOf('bob'))]
     })
     assert.equal(statuses.at(-1), 'aaaaaaa success: green')
+  })
+
+  it('the emergency label counts only when an engineer added it', async (context) => {
+    const labeledBy = (login) => ({
+      match: '/issues/3/events',
+      value: [
+        { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+        { event: 'unlabeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+        { event: 'labeled', label: { name: 'emergency' }, actor: { login } }
+      ]
+    })
+    const daveWrites = {
+      match: '/collaborators/dave/permission',
+      value: { permission: 'write', role_name: 'write' }
+    }
+    const pulls = { 3: pull({ number: 3, labels: ['emergency'] }) }
+    const red = reviewsOf3(colorReview('red'))
+    const byDave = await run({
+      context,
+      event: opened,
+      pulls,
+      routes: [daveWrites, labeledBy('dave'), red]
+    })
+    assert.match(byDave.statuses.at(-1), /^aaaaaaa failure: red: needs an approval/)
+    const byBob = await run({ context, event: opened, pulls, routes: [labeledBy('bob'), red] })
+    assert.match(byBob.statuses.at(-1), /^aaaaaaa success: red, emergency label/)
   })
 })
 
