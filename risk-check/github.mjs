@@ -3,7 +3,7 @@ const { GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID } =
 const runUrl = `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`
 
 // The repo roles of an engineer: the engineering team holds maintain on every repo
-// in scope, and the run's token cannot read team membership (ADR-0006 of the change
+// in scope, and the run's token cannot read team membership (ADR-0007 of the change
 // gate spec in the atlas).
 export const ENGINEER_ROLES = new Set(['admin', 'maintain'])
 

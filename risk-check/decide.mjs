@@ -139,7 +139,7 @@ const writerIn =
     writers.has(login) && !isMachine({ login, config })
 
 // Write access alone does not make an engineer; `engineers` holds the accounts with
-// a role of ENGINEER_ROLES in github.mjs (ADR-0006 of the change gate spec).
+// a role of ENGINEER_ROLES in github.mjs (ADR-0007 of the change gate spec).
 const engineerIn =
   ({ engineers, config }) =>
   (login) =>
@@ -147,7 +147,7 @@ const engineerIn =
 
 // The check sees who opened a PR, not who pushed to it: a writer outside engineering
 // who pushes to an engineer's branch must not color the new head themselves, so
-// only an engineer's color counts, or the author's own (ADR-0006).
+// only an engineer's color counts, or the author's own (ADR-0007).
 const trustedIn =
   ({ pr, isWriter, isEngineer }) =>
   (login) =>
@@ -157,7 +157,7 @@ const neededApprovals = ({ pr, isWriter }) =>
   pr.authorIsBot || !isWriter(pr.authorLogin) ? 2 : 1
 
 // Only an engineer's own PR skips the approval below red; a machine account's PR
-// keeps the rules it had (ADR-0006).
+// keeps the rules it had (ADR-0007).
 const needsEngineer = ({ pr, config, isEngineer }) =>
   pr.fromFork ||
   !(
@@ -185,7 +185,7 @@ const approvalsOfHead = ({ pr, reviews, isEngineer }) => {
 // The emergency label does nothing on a PR from a fork: an engineer who needs the
 // change at once pushes it to a branch of this repo (speckle-next#3 review thread).
 // Any writer can add a label, so it counts only on an engineer's PR and only when an
-// engineer added it (ADR-0006).
+// engineer added it (ADR-0007).
 const emergencyCounts = ({ pr, isEngineer }) =>
   pr.labels.includes('emergency') &&
   !pr.fromFork &&

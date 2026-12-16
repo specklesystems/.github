@@ -337,7 +337,7 @@ const settleReleased = async ({ event, pull }) => {
 
 const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'))
 // The issue events can lag behind the event that started this run, and an older
-// labeler must not count for the one who just added the label (ADR-0006). A re-run
+// labeler must not count for the one who just added the label (ADR-0007). A re-run
 // replays the first attempt's event, whose sender may since have removed the label.
 const labeledNow =
   event.action === 'labeled' &&
