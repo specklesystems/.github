@@ -121,22 +121,50 @@ const isDependencyUpdate = ({ pr, files }) =>
       !path.startsWith('.github/') && DEPENDENCY_FILES.has(path.split('/').at(-1))
   )
 
-const latestApproverColor = ({ pr, reviews, isEngineer }) => {
+const latestApproverColor = ({ pr, reviews, isTrusted }) => {
   const colors = reviews
-    .filter((review) => review.commitId === pr.headSha && isEngineer(review.login))
+    .filter((review) => review.commitId === pr.headSha && isTrusted(review.login))
     .map((review) => APPROVER_RESULT.exec(review.body ?? ''))
     .filter((match) => match && pr.headSha.startsWith(match[1]))
     .map((match) => match[2])
   return colors.at(-1) ?? null
 }
 
-const engineerIn =
+const isMachine = ({ login, config }) =>
+  login.endsWith('[bot]') || config.bots.includes(login)
+
+const writerIn =
   ({ writers, config }) =>
   (login) =>
-    writers.has(login) && !login.endsWith('[bot]') && !config.bots.includes(login)
+    writers.has(login) && !isMachine({ login, config })
 
-const neededApprovals = ({ pr, isEngineer }) =>
-  pr.authorIsBot || !isEngineer(pr.authorLogin) ? 2 : 1
+// Write access alone does not make an engineer; `engineers` holds the accounts with
+// a role of ENGINEER_ROLES in github.mjs (ADR-0007 of the change gate spec).
+const engineerIn =
+  ({ engineers, config }) =>
+  (login) =>
+    Boolean(login) && engineers.has(login) && !isMachine({ login, config })
+
+// The check sees who opened a PR, not who pushed to it: a writer outside engineering
+// who pushes to an engineer's branch must not color the new head themselves, so
+// only an engineer's color counts, or the author's own (ADR-0007).
+const trustedIn =
+  ({ pr, isWriter, isEngineer }) =>
+  (login) =>
+    isEngineer(login) || (login === pr.authorLogin && isWriter(login))
+
+const neededApprovals = ({ pr, isWriter }) =>
+  pr.authorIsBot || !isWriter(pr.authorLogin) ? 2 : 1
+
+// Only an engineer's own PR skips the approval below red; a machine account's PR
+// keeps the rules it had (ADR-0007).
+const needsEngineer = ({ pr, config, isEngineer }) =>
+  pr.fromFork ||
+  !(
+    pr.authorIsBot ||
+    isMachine({ login: pr.authorLogin, config }) ||
+    isEngineer(pr.authorLogin)
+  )
 
 const approvalsOfHead = ({ pr, reviews, isEngineer }) => {
   const latestByReviewer = new Map()
@@ -156,11 +184,19 @@ const approvalsOfHead = ({ pr, reviews, isEngineer }) => {
 
 // The emergency label does nothing on a PR from a fork: an engineer who needs the
 // change at once pushes it to a branch of this repo (speckle-next#3 review thread).
-const redStatus = ({ pr, approvers, needed }) => {
+// Any writer can add a label, so it counts only on an engineer's PR and only when an
+// engineer added it (ADR-0007).
+const emergencyCounts = ({ pr, isEngineer }) =>
+  pr.labels.includes('emergency') &&
+  !pr.fromFork &&
+  isEngineer(pr.authorLogin) &&
+  isEngineer(pr.emergencyBy)
+
+const redStatus = ({ pr, approvers, needed, isEngineer }) => {
   if (approvers.length >= needed) {
     return { state: 'success', description: `red, approved by ${approvers.join(', ')}` }
   }
-  if (pr.labels.includes('emergency') && !pr.fromFork) {
+  if (emergencyCounts({ pr, isEngineer })) {
     return {
       state: 'success',
       emergency: true,
@@ -169,12 +205,14 @@ const redStatus = ({ pr, approvers, needed }) => {
     }
   }
   const sha = pr.headSha.slice(0, 7)
+  const ignored = pr.labels.includes('emergency') ? '; emergency label not counted' : ''
   return {
     state: 'failure',
     description:
-      needed === 2
+      (needed === 2
         ? `red: needs approvals of ${sha} from two engineers (PR from a bot or outside contributor)`
-        : `red: needs an approval of ${sha} from an engineer other than the author`
+        : `red: needs an approval of ${sha} from an engineer other than the author`) +
+      ignored
   }
 }
 
@@ -187,9 +225,11 @@ const ownColor = ({ pr, files, picks = [] }) => {
   return null
 }
 
-const decideFromReviews = ({ pr, files, reviews, writers, config, picks }) => {
-  const isEngineer = engineerIn({ writers, config })
-  const needed = neededApprovals({ pr, isEngineer })
+const decideFromReviews = ({ pr, files, reviews, writers, engineers, config, picks }) => {
+  const isWriter = writerIn({ writers, config })
+  const isEngineer = engineerIn({ engineers, config })
+  const needed = neededApprovals({ pr, isWriter })
+  const reviewed = needsEngineer({ pr, config, isEngineer })
   const approvers = approvalsOfHead({ pr, reviews, isEngineer }).map(
     ({ login }) => login
   )
@@ -211,7 +251,8 @@ const decideFromReviews = ({ pr, files, reviews, writers, config, picks }) => {
   // The approver writes no finding for a minimum color (speckle-atlas#259), so
   // `floors` holds every floor path, also one that the approver's color meets.
   const floors = floorsOf({ files, config })
-  const approverColor = latestApproverColor({ pr, reviews, isEngineer })
+  const isTrusted = trustedIn({ pr, isWriter, isEngineer })
+  const approverColor = latestApproverColor({ pr, reviews, isTrusted })
   if (!approverColor && !pr.fromFork) {
     return result({
       color: null,
@@ -230,7 +271,7 @@ const decideFromReviews = ({ pr, files, reviews, writers, config, picks }) => {
   const raised = raisedBy.length ? ` (${source} .github/risk-floors.yml)` : ''
 
   if (color === 'red') {
-    const status = redStatus({ pr, approvers, needed })
+    const status = redStatus({ pr, approvers, needed, isEngineer })
     return result({
       color,
       raisedBy,
@@ -239,13 +280,14 @@ const decideFromReviews = ({ pr, files, reviews, writers, config, picks }) => {
       description: status.description + raised
     })
   }
-  if (pr.fromFork && !approvers.length) {
+  if (reviewed && !approvers.length) {
+    const who = pr.fromFork ? 'a PR from a fork' : 'a PR from outside engineering'
     return result({
       color,
       raisedBy,
       floors,
       state: 'failure',
-      description: `${color ?? 'no color'}${raised}: a PR from a fork needs an approval of ${sha} from an engineer`
+      description: `${color ?? 'no color'}${raised}: ${who} needs an approval of ${sha} from an engineer`
     })
   }
   const next = color === 'yellow' ? ': resolve each finding before the merge' : ''
@@ -308,13 +350,14 @@ const gate = ({ commits = null, ...input }) => {
 // GitHub counts an approval from any account with write access, so a merge it let
 // through can still owe the review. `merge.requiredApprovals` is the count the
 // rules of the base branch ask for, or null when the check could not read them.
-const afterMerge = ({ pr, reviews, writers, config, merge, result }) => {
-  const isEngineer = engineerIn({ writers, config })
+const afterMerge = ({ pr, reviews, writers, engineers, config, merge, result }) => {
+  const isEngineer = engineerIn({ engineers, config })
   const count = approvalsOfHead({ pr, reviews, isEngineer }).filter(
     (review) => !review.isBot
   ).length
   const required = merge.requiredApprovals
-  const forColor = result.color === 'red' ? neededApprovals({ pr, isEngineer }) : 1
+  const isWriter = writerIn({ writers, config })
+  const forColor = result.color === 'red' ? neededApprovals({ pr, isWriter }) : 1
   return {
     owes:
       result.state !== 'success' ||

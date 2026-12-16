@@ -15,6 +15,7 @@ Object.assign(process.env, {
   GITHUB_REPOSITORY: 'o/r',
   GITHUB_SERVER_URL: 'https://github.com',
   GITHUB_RUN_ID: '1',
+  GITHUB_RUN_ATTEMPT: '1',
   GITHUB_EVENT_PATH: eventPath
 })
 
@@ -118,8 +119,9 @@ const run = async ({
         return response({ value: [{ filename: 'src/a.ts' }] })
       if (path.includes('/reviews?')) return response({ value: [greenReview] })
       if (path.includes('/permission'))
-        return response({ value: { permission: 'write' } })
+        return response({ value: { permission: 'write', role_name: 'maintain' } })
       if (path.includes('/comments?')) return response({ value: [] })
+      if (path.includes('/events?')) return response({ value: [] })
       return response({ value: { message: 'Not Found' }, status: 404 })
     }
   )
@@ -750,7 +752,10 @@ describe('a merge', () => {
 
   it('from an author without write access, approved once, gets no label and settles one later', async (context) => {
     const routes = [
-      { match: '/collaborators/alice/permission', value: { permission: 'read' } },
+      {
+        match: '/collaborators/alice/permission',
+        value: { permission: 'read', role_name: 'read' }
+      },
       reviewsOf3({ ...greenReview, user: { login: 'bob' } }, approvalOf('bob')),
       rulesOfMain(standardRules)
     ]
@@ -763,6 +768,121 @@ describe('a merge', () => {
       routes
     })
     assert.ok(later.requests.includes(`DELETE /issues/3/labels/${LABEL}`))
+  })
+})
+
+describe('the role of an account', () => {
+  const opened = { action: 'opened', pull_request: { number: 3 } }
+  const writeRole = {
+    match: '/collaborators/alice/permission',
+    value: { permission: 'write', role_name: 'write' }
+  }
+
+  it('write makes no engineer: the PR of an author with it needs an approval', async (context) => {
+    const { statuses } = await run({
+      context,
+      event: opened,
+      pulls: { 3: pull({ number: 3 }) },
+      routes: [writeRole]
+    })
+    assert.equal(
+      statuses.at(-1),
+      'aaaaaaa failure: green: a PR from outside engineering needs an approval of aaaaaaa from an engineer'
+    )
+  })
+
+  it('maintain makes an engineer, whose approval passes that PR', async (context) => {
+    const { statuses } = await run({
+      context,
+      event: opened,
+      pulls: { 3: pull({ number: 3 }) },
+      routes: [writeRole, reviewsOf3(greenReview, approvalOf('bob'))]
+    })
+    assert.equal(statuses.at(-1), 'aaaaaaa success: green')
+  })
+
+  it('the emergency label counts only when an engineer added it', async (context) => {
+    const labeledBy = (login) => ({
+      match: '/issues/3/events',
+      value: [
+        { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+        { event: 'unlabeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+        { event: 'labeled', label: { name: 'emergency' }, actor: { login } }
+      ]
+    })
+    const daveWrites = {
+      match: '/collaborators/dave/permission',
+      value: { permission: 'write', role_name: 'write' }
+    }
+    const pulls = { 3: pull({ number: 3, labels: ['emergency'] }) }
+    const red = reviewsOf3(colorReview('red'))
+    const byDave = await run({
+      context,
+      event: opened,
+      pulls,
+      routes: [daveWrites, labeledBy('dave'), red]
+    })
+    assert.match(byDave.statuses.at(-1), /^aaaaaaa failure: red: needs an approval/)
+    const byBob = await run({ context, event: opened, pulls, routes: [labeledBy('bob'), red] })
+    assert.match(byBob.statuses.at(-1), /^aaaaaaa success: red, emergency label/)
+  })
+
+  it('the sender of the labeled event added the label, also before the issue events list it', async (context) => {
+    const { statuses } = await run({
+      context,
+      event: {
+        action: 'labeled',
+        label: { name: 'emergency' },
+        sender: { login: 'dave' },
+        pull_request: { number: 3 }
+      },
+      pulls: { 3: pull({ number: 3, labels: ['emergency'] }) },
+      routes: [
+        {
+          match: '/collaborators/dave/permission',
+          value: { permission: 'write', role_name: 'write' }
+        },
+        {
+          match: '/issues/3/events',
+          value: [
+            { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'bob' } }
+          ]
+        },
+        reviewsOf3(colorReview('red'))
+      ]
+    })
+    assert.match(statuses.at(-1), /^aaaaaaa failure: red: needs an approval/)
+  })
+
+  it('a re-run of a labeled event asks the issue events who added the label last', async (context) => {
+    context.after(() => (process.env.GITHUB_RUN_ATTEMPT = '1'))
+    process.env.GITHUB_RUN_ATTEMPT = '2'
+    const { statuses } = await run({
+      context,
+      event: {
+        action: 'labeled',
+        label: { name: 'emergency' },
+        sender: { login: 'bob' },
+        pull_request: { number: 3 }
+      },
+      pulls: { 3: pull({ number: 3, labels: ['emergency'] }) },
+      routes: [
+        {
+          match: '/collaborators/dave/permission',
+          value: { permission: 'write', role_name: 'write' }
+        },
+        {
+          match: '/issues/3/events',
+          value: [
+            { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+            { event: 'unlabeled', label: { name: 'emergency' }, actor: { login: 'bob' } },
+            { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'dave' } }
+          ]
+        },
+        reviewsOf3(colorReview('red'))
+      ]
+    })
+    assert.match(statuses.at(-1), /^aaaaaaa failure: red: needs an approval/)
   })
 })
 

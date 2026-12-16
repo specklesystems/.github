@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises'
 import { COLORS, decide, parseConfig, reviewLineToTrace } from './decide.mjs'
 import { SUMMARY_MARKER, floorSummary } from './floor-summary.mjs'
 import {
+  ENGINEER_ROLES,
   addLabel,
   api,
+  labelAddedBy,
   paginate,
   removeLabel,
   setStatus,
@@ -30,20 +32,22 @@ const loadConfig = async ({ defaultBranch }) =>
     }).catch(unless404(''))
   )
 
-const loadWriters = async ({ logins }) => {
-  const permissions = await Promise.all(
+// GitHub reports the maintain role as the permission write, so `role_name` is what
+// tells an engineer from another account with write access.
+const loadAccess = async ({ logins }) => {
+  const access = await Promise.all(
     [...new Set(logins)].map(async (login) => {
-      const { permission } = await api({
+      const { permission, role_name } = await api({
         path: `/collaborators/${encodeURIComponent(login)}/permission`
-      }).catch(unless404({ permission: 'none' }))
-      return [login, permission]
+      }).catch(unless404({ permission: 'none', role_name: 'none' }))
+      return { login, permission, role: role_name }
     })
   )
-  return new Set(
-    permissions
-      .filter(([, permission]) => WRITE_PERMISSIONS.has(permission))
-      .map(([login]) => login)
-  )
+  const whose = (keep) => new Set(access.filter(keep).map(({ login }) => login))
+  return {
+    writers: whose(({ permission }) => WRITE_PERMISSIONS.has(permission)),
+    engineers: whose(({ role }) => ENGINEER_ROLES.has(role))
+  }
 }
 
 // A branch name alone proves nothing: anyone can create a branch named dev. Only a
@@ -161,7 +165,7 @@ const loadHeadFloors = async ({ files, headSha }) => {
   )
 }
 
-const evaluate = async ({ action, pull }) => {
+const evaluate = async ({ action, pull, labeledNow }) => {
   const number = pull.number
   const baseRef = pull.base.ref
   const fromFork = pull.head.repo?.full_name !== pull.base.repo.full_name
@@ -185,12 +189,16 @@ const evaluate = async ({ action, pull }) => {
       commitId: review.commit_id,
       body: review.body
     }))
+  const labels = pull.labels.map(({ name }) => name)
   const pr = {
     headSha: pull.head.sha,
     url: pull.html_url,
     authorLogin: pull.user.login,
     authorIsBot: pull.user.type === 'Bot',
-    labels: pull.labels.map(({ name }) => name),
+    labels,
+    emergencyBy: labels.includes('emergency')
+      ? (labeledNow ?? (await labelAddedBy({ number, label: 'emergency' })))
+      : null,
     baseRef,
     headRef: pull.head.ref,
     headGated,
@@ -204,9 +212,13 @@ const evaluate = async ({ action, pull }) => {
       previousPath: previous_filename
     })),
     reviews: reviewList,
-    writers: await loadWriters({
-      logins: [pr.authorLogin, ...reviewList.map(({ login }) => login)]
-    }),
+    ...(await loadAccess({
+      logins: [
+        pr.authorLogin,
+        ...reviewList.map(({ login }) => login),
+        ...(pr.emergencyBy ? [pr.emergencyBy] : [])
+      ]
+    })),
     config,
     headFloors: await loadHeadFloors({ files, headSha: pull.head.sha }),
     picks
@@ -278,7 +290,7 @@ const pullsOf = async ({ event }) => {
   return Promise.all(found.map(({ number }) => api({ path: `/pulls/${number}` })))
 }
 
-const settle = async ({ action, pull }) => {
+const settle = async ({ action, pull, labeledNow }) => {
   const defaultBranch = pull.base.repo.default_branch
   if (!isGated({ baseRef: pull.base.ref, defaultBranch })) return
   // After the merge event, only a PR that carries the label has anything to settle.
@@ -296,7 +308,7 @@ const settle = async ({ action, pull }) => {
         state: 'failure',
         description: `${headSha.slice(0, 7)} is also the head of ${others.map((n) => `#${n}`).join(', ')}; open one PR per commit`
       }
-    : await evaluate({ action, pull })
+    : await evaluate({ action, pull, labeledNow })
   if (result && open) {
     await setStatus({
       sha: headSha,
@@ -324,7 +336,16 @@ const settleReleased = async ({ event, pull }) => {
 }
 
 const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'))
+// The issue events can lag behind the event that started this run, and an older
+// labeler must not count for the one who just added the label (ADR-0007). A re-run
+// replays the first attempt's event, whose sender may since have removed the label.
+const labeledNow =
+  event.action === 'labeled' &&
+  event.label?.name === 'emergency' &&
+  process.env.GITHUB_RUN_ATTEMPT === '1'
+    ? event.sender.login
+    : null
 for (const pull of await pullsOf({ event })) {
-  await settle({ action: event.action, pull })
+  await settle({ action: event.action, pull, labeledNow })
   await settleReleased({ event, pull })
 }

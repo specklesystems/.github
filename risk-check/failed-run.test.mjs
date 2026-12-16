@@ -18,13 +18,16 @@ const pull = ({
   fork = false,
   labels = ['emergency'],
   changedFiles = 1,
+  author = 'alice',
   body = `Summary.\n\nReviewed at ${HEAD.slice(0, 7)}`
 } = {}) => ({
   number,
   body,
+  user: { login: author },
   changed_files: changedFiles,
   labels: labels.map((name) => ({ name })),
-  head: { sha, repo: fork ? { full_name: 'mallory/r' } : repo }
+  head: { sha, repo: fork ? { full_name: 'mallory/r' } : repo },
+  base: { repo: { ...repo, default_branch: 'main' } }
 })
 const response = ({ value, status = 200 }) => ({
   ok: status < 400,
@@ -35,7 +38,14 @@ const response = ({ value, status = 200 }) => ({
 
 let runs = 0
 // failed-run.mjs works on import, so each case imports it again under a new URL.
-const run = async ({ pulls, files = {}, context }) => {
+const run = async ({
+  pulls,
+  files = {},
+  roles = {},
+  labelers = {},
+  floors = null,
+  context
+}) => {
   const printed = []
   context.mock.method(console, 'log', (line) => printed.push(line))
   context.mock.method(globalThis, 'fetch', async (url) => {
@@ -44,6 +54,20 @@ const run = async ({ pulls, files = {}, context }) => {
     if (listed) {
       const value = files[listed[1]] ?? [{ filename: 'src/a.ts' }]
       return value.status ? response(value) : response({ value })
+    }
+    const role = path.match(/^\/collaborators\/([^/]+)\/permission$/)
+    if (role) {
+      const role_name = roles[role[1]] ?? 'maintain'
+      return response({ value: { permission: 'write', role_name } })
+    }
+    if (floors !== null && path === '/contents/.github/risk-floors.yml?ref=main') {
+      return { ok: true, status: 200, text: async () => floors }
+    }
+    const events = path.match(/^\/issues\/(\d+)\/events\?/)
+    if (events) {
+      const login = labelers[events[1]] ?? 'alice'
+      const labeled = { event: 'labeled', label: { name: 'emergency' }, actor: { login } }
+      return response({ value: [labeled] })
     }
     const one = path.match(/^\/pulls\/(\d+)$/)
     if (one)
@@ -75,6 +99,36 @@ describe('a failed run', () => {
 
   it('passes no PR from a fork', async (context) => {
     assert.equal(await run({ context, pulls: [pull({ fork: true })] }), 'false')
+  })
+
+  it('passes no PR from an author outside engineering', async (context) => {
+    const result = await run({
+      context,
+      pulls: [pull({ author: 'dave' })],
+      roles: { dave: 'write' }
+    })
+    assert.equal(result, 'false')
+  })
+
+  it('passes no PR of a machine account, whatever its role', async (context) => {
+    for (const author of ['SpeckleDevBot', 'dependabot[bot]']) {
+      const result = await run({
+        context,
+        pulls: [pull({ author })],
+        floors: 'bots:\n  - SpeckleDevBot\n'
+      })
+      assert.equal(result, 'false', author)
+    }
+  })
+
+  it('passes no PR whose emergency label a writer outside engineering added', async (context) => {
+    const result = await run({
+      context,
+      pulls: [pull()],
+      roles: { dave: 'write' },
+      labelers: { 3: 'dave' }
+    })
+    assert.equal(result, 'false')
   })
 
   it('passes nothing when no open PR has the head commit', async (context) => {
