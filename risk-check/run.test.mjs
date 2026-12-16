@@ -825,6 +825,33 @@ describe('the role of an account', () => {
     const byBob = await run({ context, event: opened, pulls, routes: [labeledBy('bob'), red] })
     assert.match(byBob.statuses.at(-1), /^aaaaaaa success: red, emergency label/)
   })
+
+  it('the sender of the labeled event added the label, also before the issue events list it', async (context) => {
+    const { statuses } = await run({
+      context,
+      event: {
+        action: 'labeled',
+        label: { name: 'emergency' },
+        sender: { login: 'dave' },
+        pull_request: { number: 3 }
+      },
+      pulls: { 3: pull({ number: 3, labels: ['emergency'] }) },
+      routes: [
+        {
+          match: '/collaborators/dave/permission',
+          value: { permission: 'write', role_name: 'write' }
+        },
+        {
+          match: '/issues/3/events',
+          value: [
+            { event: 'labeled', label: { name: 'emergency' }, actor: { login: 'bob' } }
+          ]
+        },
+        reviewsOf3(colorReview('red'))
+      ]
+    })
+    assert.match(statuses.at(-1), /^aaaaaaa failure: red: needs an approval/)
+  })
 })
 
 describe('a merged PR on a later event', () => {

@@ -165,7 +165,7 @@ const loadHeadFloors = async ({ files, headSha }) => {
   )
 }
 
-const evaluate = async ({ action, pull }) => {
+const evaluate = async ({ action, pull, labeledNow }) => {
   const number = pull.number
   const baseRef = pull.base.ref
   const fromFork = pull.head.repo?.full_name !== pull.base.repo.full_name
@@ -197,7 +197,7 @@ const evaluate = async ({ action, pull }) => {
     authorIsBot: pull.user.type === 'Bot',
     labels,
     emergencyBy: labels.includes('emergency')
-      ? await labelAddedBy({ number, label: 'emergency' })
+      ? (labeledNow ?? (await labelAddedBy({ number, label: 'emergency' })))
       : null,
     baseRef,
     headRef: pull.head.ref,
@@ -290,7 +290,7 @@ const pullsOf = async ({ event }) => {
   return Promise.all(found.map(({ number }) => api({ path: `/pulls/${number}` })))
 }
 
-const settle = async ({ action, pull }) => {
+const settle = async ({ action, pull, labeledNow }) => {
   const defaultBranch = pull.base.repo.default_branch
   if (!isGated({ baseRef: pull.base.ref, defaultBranch })) return
   // After the merge event, only a PR that carries the label has anything to settle.
@@ -308,7 +308,7 @@ const settle = async ({ action, pull }) => {
         state: 'failure',
         description: `${headSha.slice(0, 7)} is also the head of ${others.map((n) => `#${n}`).join(', ')}; open one PR per commit`
       }
-    : await evaluate({ action, pull })
+    : await evaluate({ action, pull, labeledNow })
   if (result && open) {
     await setStatus({
       sha: headSha,
@@ -336,7 +336,13 @@ const settleReleased = async ({ event, pull }) => {
 }
 
 const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'))
+// The issue events can lag behind the event that started this run, and an older
+// labeler must not count for the one who just added the label (ADR-0006).
+const labeledNow =
+  event.action === 'labeled' && event.label?.name === 'emergency'
+    ? event.sender.login
+    : null
 for (const pull of await pullsOf({ event })) {
-  await settle({ action: event.action, pull })
+  await settle({ action: event.action, pull, labeledNow })
   await settleReleased({ event, pull })
 }

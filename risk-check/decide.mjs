@@ -205,12 +205,14 @@ const redStatus = ({ pr, approvers, needed, isEngineer }) => {
     }
   }
   const sha = pr.headSha.slice(0, 7)
+  const ignored = pr.labels.includes('emergency') ? '; emergency label not counted' : ''
   return {
     state: 'failure',
     description:
-      needed === 2
+      (needed === 2
         ? `red: needs approvals of ${sha} from two engineers (PR from a bot or outside contributor)`
-        : `red: needs an approval of ${sha} from an engineer other than the author`
+        : `red: needs an approval of ${sha} from an engineer other than the author`) +
+      ignored
   }
 }
 

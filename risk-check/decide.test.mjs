@@ -176,6 +176,11 @@ describe('a red PR', () => {
     })
     assert.equal(result.state, 'failure')
     assert.equal(result.emergency, false)
+    assert.equal(
+      result.description,
+      'red: needs an approval of a1b2c3d from an engineer other than the author; ' +
+        'emergency label not counted'
+    )
   })
 
   it('from a bot gets no pass from the emergency label', () => {
